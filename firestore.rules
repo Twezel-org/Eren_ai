@@ -1,0 +1,223 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Entity Validators (Validation Blueprints)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'defaultTone', 'defaultSummaryLength',
+        'ttsVoice', 'autoSaveEnabled', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'defaultTone', 'defaultSummaryLength',
+        'ttsVoice', 'autoSaveEnabled', 'createdAt', 'updatedAt'
+      ]) &&
+      data.uid == request.auth.uid &&
+      data.uid == userId &&
+      isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+      data.defaultTone in ['Professional', 'Academic', 'Executive', 'Concise', 'Accessible'] &&
+      data.defaultSummaryLength in ['short', 'medium', 'detailed'] &&
+      data.ttsVoice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'] &&
+      data.autoSaveEnabled is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTagsList(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 40));
+    }
+
+    function isValidWorkspaceDocument(data, docId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'title', 'fileType', 'folder',
+        'content', 'originalContent', 'wordCount', 'pageCount',
+        'tags', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'title', 'fileType', 'folder',
+        'content', 'originalContent', 'wordCount', 'pageCount',
+        'tags', 'analysisSummary', 'createdAt', 'updatedAt'
+      ]) &&
+      data.id == docId &&
+      isValidId(data.id) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.ownerId) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+      data.fileType in ['doc', 'pdf', 'docx', 'txt', 'md', 'pptx', 'image'] &&
+      data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 80 &&
+      data.content is string && data.content.size() <= 350000 &&
+      data.originalContent is string && data.originalContent.size() <= 350000 &&
+      data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000 &&
+      data.pageCount is int && data.pageCount >= 1 && data.pageCount <= 2000 &&
+      isValidTagsList(data.tags) &&
+      (!('analysisSummary' in data) || (data.analysisSummary is string && data.analysisSummary.size() <= 8000)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentVersion(data, docId, versionId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'docId', 'label', 'content', 'wordCount', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'docId', 'label', 'content', 'wordCount', 'createdAt'
+      ]) &&
+      data.id == versionId &&
+      isValidId(data.id) &&
+      data.docId == docId &&
+      isValidId(data.docId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.ownerId) &&
+      data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+      data.content is string && data.content.size() <= 350000 &&
+      data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidQuizAttempt(data, docId, quizId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'docId', 'title', 'difficulty', 'score', 'totalQuestions', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'docId', 'title', 'difficulty', 'score', 'totalQuestions', 'createdAt'
+      ]) &&
+      data.id == quizId &&
+      isValidId(data.id) &&
+      data.docId == docId &&
+      isValidId(data.docId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.ownerId) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.difficulty in ['Easy', 'Medium', 'Hard', 'Advanced'] &&
+      data.score is int && data.score >= 0 && data.score <= 200 &&
+      data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 200 &&
+      data.createdAt is timestamp;
+    }
+
+    // Users Collection
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'defaultTone', 'defaultSummaryLength', 'ttsVoice', 'autoSaveEnabled', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Documents Collection
+    match /documents/{docId} {
+      function isDocOwner() {
+        return isSignedIn() && existing().ownerId == request.auth.uid;
+      }
+
+      allow get: if isValidId(docId) && isDocOwner();
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(docId) &&
+        isValidWorkspaceDocument(incoming(), docId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(docId) &&
+        isValidWorkspaceDocument(incoming(), docId) &&
+        isDocOwner() &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().originalContent == existing().originalContent &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'wordCount', 'pageCount', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['folder', 'tags', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['analysisSummary', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'wordCount', 'pageCount', 'folder', 'tags', 'analysisSummary', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(docId) && isDocOwner();
+
+      // Master Gate for Versions Subcollection
+      match /versions/{versionId} {
+        function isParentDocOwner() {
+          return isSignedIn() &&
+            exists(/databases/$(database)/documents/documents/$(docId)) &&
+            get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidId(docId) && isValidId(versionId) && isParentDocOwner() && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isParentDocOwner() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(docId) &&
+          isValidId(versionId) &&
+          isValidDocumentVersion(incoming(), docId, versionId) &&
+          isParentDocOwner() &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(docId) && isValidId(versionId) && isParentDocOwner() && existing().ownerId == request.auth.uid;
+      }
+
+      // Master Gate for Quizzes Subcollection
+      match /quizzes/{quizId} {
+        function isParentDocOwnerForQuiz() {
+          return isSignedIn() &&
+            exists(/databases/$(database)/documents/documents/$(docId)) &&
+            get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidId(docId) && isValidId(quizId) && isParentDocOwnerForQuiz() && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isParentDocOwnerForQuiz() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(docId) &&
+          isValidId(quizId) &&
+          isValidQuizAttempt(incoming(), docId, quizId) &&
+          isParentDocOwnerForQuiz() &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(docId) && isValidId(quizId) && isParentDocOwnerForQuiz() && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
